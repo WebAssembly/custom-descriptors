@@ -188,6 +188,10 @@ urlPrefix: https://webassembly.github.io/spec/core/; spec: WebAssembly; type: df
     url: syntax/values.html#syntax-int
         text: u32
         text: u64
+        text: s32
+    url: binary/values.html#binary-int
+        text: binary u32
+        text: binary s32
     url: syntax/types.html#syntax-numtype
         text: i32
         text: i64
@@ -2118,6 +2122,239 @@ When this builtin is invoked with parameters |first| and |second|, the following
 
 </div>
 
+<h3 id="builtins-js-prototypes">Prototype Builtins</h3>
+
+Prototype builtins initialize JavaScript prototype objects and constructors for WebAssembly types. The [=builtin-set/name=] for this set is `js-prototypes`, and the [=builtin-set/qualified name=] is `wasm:js-prototypes`.
+
+<h4 id="builtins-js-prototypes-abstract-ops">Abstract operations</h4>
+
+<div algorithm>
+
+The <dfn abstract-op lt="ReadDataBytes">ReadDataBytes(|data|, |offset|, |count|)</dfn> abstract operation, when invoked, performs the following steps:
+
+1. Let |length| be the number of elements in |data|.
+1. If |offset| + |count| > |length|,
+    1. Throw a {{RuntimeError}} exception as if a [=trap=] was executed.
+1. Let |bytes| be a new empty [=byte sequence=].
+1. Let |i| be 0.
+1. While |i| < |count|:
+    1. Let |byte| be the unsigned 8-bit integer value of the element stored at index |offset| + |i| in |data|.
+    1. Append |byte| to |bytes|.
+    1. Set |i| to |i| + 1.
+1. Return (|bytes|, |offset| + |count|).
+
+</div>
+
+<div algorithm>
+
+The <dfn abstract-op lt="ReadU32">ReadU32(|data|, |offset|)</dfn> abstract operation, when invoked, performs the following steps:
+
+1. Decode an unsigned 32-bit integer [=binary u32|u32=] according to the WebAssembly binary format from the elements of |data| starting at index |offset|.
+1. If decoding fails or reaches the end of |data|,
+    1. Throw a {{RuntimeError}} exception as if a [=trap=] was executed.
+1. Let |value| be the decoded integer and |nextOffset| be the index in |data| immediately following the decoded bytes.
+1. Return (|value|, |nextOffset|).
+
+</div>
+
+<div algorithm>
+
+The <dfn abstract-op lt="ReadS32">ReadS32(|data|, |offset|)</dfn> abstract operation, when invoked, performs the following steps:
+
+1. Decode a signed 32-bit integer [=binary s32|s32=] according to the WebAssembly binary format from the elements of |data| starting at index |offset|.
+1. If decoding fails or reaches the end of |data|,
+    1. Throw a {{RuntimeError}} exception as if a [=trap=] was executed.
+1. Let |value| be the decoded integer and |nextOffset| be the index in |data| immediately following the decoded bytes.
+1. Return (|value|, |nextOffset|).
+
+</div>
+
+<div algorithm>
+
+The <dfn abstract-op lt="ReadName">ReadName(|data|, |offset|)</dfn> abstract operation, when invoked, performs the following steps:
+
+1. Let (|byteLength|, |offset|) be [=?=] [$ReadU32$](|data|, |offset|).
+1. Let (|bytes|, |offset|) be [=?=] [$ReadDataBytes$](|data|, |offset|, |byteLength|).
+1. Let |name| be |bytes|, [=UTF-8 decode without BOM or fail|decoded as UTF-8=].
+1. If |name| is failure,
+    1. Throw a {{RuntimeError}} exception as if a [=trap=] was executed.
+1. Return (|name|, |offset|).
+
+</div>
+
+<div algorithm>
+
+The <dfn abstract-op lt="ReadFunction">ReadFunction(|functions|, |index|)</dfn> abstract operation, when invoked, performs the following steps:
+
+1. Let |length| be the number of elements in |functions|.
+1. If |index| >= |length|,
+    1. Throw a {{RuntimeError}} exception as if a [=trap=] was executed.
+1. Let |elem| be the value of the element stored at index |index| in |functions|.
+1. If |elem| is [=ref.null=],
+    1. Throw a {{RuntimeError}} exception as if a [=trap=] was executed.
+1. Assert: |elem| is of the form [=ref.func=] |funcaddr|.
+1. Return (|funcaddr|, |index| + 1).
+
+</div>
+
+<div algorithm>
+
+The <dfn abstract-op lt="CreateConfiguredConstructor">CreateConfiguredConstructor(|funcaddr|, |name|, |proto|, |parentConstructor|)</dfn> abstract operation, when invoked, performs the following steps:
+
+1. Let |steps| be the following steps:
+    1. When invoked via \[[Call]] with arguments |argValues|, return [=?=] [=call an Exported Function=] with |funcaddr| and |argValues|.
+    1. When invoked via \[[Construct]] with arguments |argValues| and new target |newTarget|:
+        1. Let |result| be [=?=] [=call an Exported Function=] with |funcaddr| and |argValues|.
+        1. If |result| [=is an Object=], return |result|.
+        1. Return [=?=] [$OrdinaryCreateFromConstructor$](|newTarget|, "%Object.prototype%").
+1. Let |realm| be the [=current Realm=].
+1. Let |store| be the [=surrounding agent=]'s [=associated store=].
+1. Let |functype| be [=func_type=](|store|, |funcaddr|).
+1. Let [=comp-type/func=] |paramTypes| → <var ignore>resultTypes</var> be the [=expansion=] of |functype|.
+1. Let |arity| be |paramTypes|'s [=list/size=].
+1. If |parentConstructor| is null,
+    1. Let |constructor| be [$CreateBuiltinFunction$](|steps|, |arity|, |name|, « », |realm|).
+1. Else,
+    1. Let |constructor| be [$CreateBuiltinFunction$](|steps|, |arity|, |name|, « », |realm|, |parentConstructor|).
+1. Perform [=!=] [$DefinePropertyOrThrow$](|constructor|, "prototype", PropertyDescriptor { \[[Value]]: |proto|, \[[Writable]]: false, \[[Enumerable]]: false, \[[Configurable]]: false }).
+1. Return |constructor|.
+
+</div>
+
+<div algorithm>
+
+The <dfn abstract-op lt="CreateConfiguredMethod">CreateConfiguredMethod(|funcaddr|, |kind|, |name|)</dfn> abstract operation, when invoked, performs the following steps:
+
+1. Let |steps| be the following steps when invoked with **this** value |thisArg| and arguments |argValues|:
+    1. Let |args| be a new [=list=] containing |thisArg| followed by the elements of |argValues|.
+    1. Return [=?=] [=call an Exported Function=] with |funcaddr| and |args|.
+1. Let |realm| be the [=current Realm=].
+1. Let |store| be the [=surrounding agent=]'s [=associated store=].
+1. Let |functype| be [=func_type=](|store|, |funcaddr|).
+1. Let [=comp-type/func=] |paramTypes| → <var ignore>resultTypes</var> be the [=expansion=] of |functype|.
+1. Let |arity| be max(|paramTypes|'s [=list/size=] &minus; 1, 0).
+1. If |kind| is 0,
+    1. Return [$CreateBuiltinFunction$](|steps|, |arity|, |name|, « », |realm|).
+1. If |kind| is 1,
+    1. Return [$CreateBuiltinFunction$](|steps|, |arity|, |name|, « », |realm|, undefined, "get").
+1. Assert: |kind| is 2.
+1. Return [$CreateBuiltinFunction$](|steps|, |arity|, |name|, « », |realm|, undefined, "set").
+
+</div>
+
+<div algorithm>
+
+The <dfn abstract-op lt="InstallConfiguredMethod">InstallConfiguredMethod(|target|, |kind|, |name|, |func|)</dfn> abstract operation, when invoked, performs the following steps:
+
+1. If |kind| is 0,
+    1. Let |desc| be PropertyDescriptor { \[[Value]]: |func|, \[[Writable]]: true, \[[Enumerable]]: false, \[[Configurable]]: true }.
+1. Else if |kind| is 1,
+    1. Let |desc| be PropertyDescriptor { \[[Get]]: |func|, \[[Enumerable]]: false, \[[Configurable]]: true }.
+1. Else,
+    1. Assert: |kind| is 2.
+    1. Let |desc| be PropertyDescriptor { \[[Set]]: |func|, \[[Enumerable]]: false, \[[Configurable]]: true }.
+1. Perform [=?=] [$DefinePropertyOrThrow$](|target|, |name|, |desc|).
+
+</div>
+
+<h4 id="js-prototypes-configureAll">configureAll</h4>
+
+Let |prototypesType| be `(rec (type (array (mut externref)))).0`.
+
+Let |functionsType| be `(rec (type (array (mut funcref)))).0`.
+
+Let |dataType| be `(rec (type (array (mut i8)))).0`.
+
+The |funcType| of this builtin is `(rec (type (func (param (ref null prototypesType) (ref null functionsType) (ref null dataType) externref) (result)))).0`.
+
+<div algorithm="js-prototypes-configureAll">
+
+When this builtin is invoked with parameters |prototypes|, |functions|, |data|, and |constructors|, the following steps must be run:
+
+1. If |prototypes| is null, |functions| is null, or |data| is null,
+    1. Throw a {{RuntimeError}} exception as if a [=trap=] was executed.
+1. Let |prototypesLength| be the number of elements in |prototypes|.
+1. Let |functionsLength| be the number of elements in |functions|.
+1. Let |dataLength| be the number of elements in |data|.
+1. Let |protoIndex| be 0.
+1. Let |funcIndex| be 0.
+1. Let |dataOffset| be 0.
+1. Let (|numPrototypes|, |dataOffset|) be [=?=] [$ReadU32$](|data|, |dataOffset|).
+1. Let |configuredConstructors| be a new [=list=].
+1. While |protoIndex| < |numPrototypes|:
+    1. If |protoIndex| >= |prototypesLength|,
+        1. Throw a {{RuntimeError}} exception as if a [=trap=] was executed.
+    1. Let |protoVal| be the value of the element stored at index |protoIndex| in |prototypes|.
+    1. Let |proto| be [=ToJSValue=](|protoVal|).
+    1. If |proto| [=is not an Object=] and |proto| is not null,
+        1. Throw a {{TypeError}} exception.
+    1. Let |parentConstructor| be null.
+    1. Let (|parentIdx|, |dataOffset|) be [=?=] [$ReadS32$](|data|, |dataOffset|).
+    1. If 0 <= |parentIdx| < |protoIndex|,
+        1. If |proto| is null,
+            1. Throw a {{TypeError}} exception.
+        1. Let |parentVal| be the value of the element stored at index |parentIdx| in |prototypes|.
+        1. Let |parent| be [=ToJSValue=](|parentVal|).
+        1. If |parent| [=is not an Object=] and |parent| is not null,
+            1. Throw a {{TypeError}} exception.
+        1. Let |status| be [=?=] |proto|.\[[SetPrototypeOf]](|parent|).
+        1. If |status| is false,
+            1. Throw a {{TypeError}} exception.
+        1. Set |parentConstructor| to |configuredConstructors|[|parentIdx|].
+    1. Else if |parentIdx| is not &minus;1,
+        1. Throw a {{RuntimeError}} exception as if a [=trap=] was executed.
+    1. Let |constructor| be null.
+    1. Let (|hasConstructor|, |dataOffset|) be [=?=] [$ReadU32$](|data|, |dataOffset|).
+    1. If |hasConstructor| > 1,
+        1. Throw a {{RuntimeError}} exception as if a [=trap=] was executed.
+    1. If |hasConstructor| is 1,
+        1. If |proto| is null,
+            1. Throw a {{TypeError}} exception.
+        1. Let (|ctorFuncAddr|, |funcIndex|) be [=?=] [$ReadFunction$](|functions|, |funcIndex|).
+        1. Let (|constructorName|, |dataOffset|) be [=?=] [$ReadName$](|data|, |dataOffset|).
+        1. If |constructors| [=is not an Object=],
+            1. Throw a {{TypeError}} exception.
+        1. Set |constructor| to [$CreateConfiguredConstructor$](|ctorFuncAddr|, |constructorName|, |proto|, |parentConstructor|).
+        1. Perform [=?=] [$DefinePropertyOrThrow$](|proto|, "constructor", PropertyDescriptor { \[[Value]]: |constructor|, \[[Writable]]: true, \[[Enumerable]]: false, \[[Configurable]]: true }).
+        1. Perform [=?=] [$DefinePropertyOrThrow$](|constructors|, |constructorName|, PropertyDescriptor { \[[Value]]: |constructor|, \[[Writable]]: true, \[[Enumerable]]: true, \[[Configurable]]: true }).
+        1. Let (|numStatics|, |dataOffset|) be [=?=] [$ReadU32$](|data|, |dataOffset|).
+        1. If |numStatics| > 100000,
+            1. Throw a {{RuntimeError}} exception as if a [=trap=] was executed.
+        1. Let |i| be 0.
+        1. While |i| < |numStatics|:
+            1. Let (|kindBytes|, |dataOffset|) be [=?=] [$ReadDataBytes$](|data|, |dataOffset|, 1).
+            1. Let |kind| be |kindBytes|[0].
+            1. If |kind| > 2,
+                1. Throw a {{RuntimeError}} exception as if a [=trap=] was executed.
+            1. Let (|methodName|, |dataOffset|) be [=?=] [$ReadName$](|data|, |dataOffset|).
+            1. Let (|funcAddr|, |funcIndex|) be [=?=] [$ReadFunction$](|functions|, |funcIndex|).
+            1. Let |func| be the result of creating [=a new Exported Function=] from |funcAddr|.
+            1. Perform [=?=] [$InstallConfiguredMethod$](|constructor|, |kind|, |methodName|, |func|).
+            1. Set |i| to |i| + 1.
+    1. Append |constructor| to |configuredConstructors|.
+    1. Let (|numMethods|, |dataOffset|) be [=?=] [$ReadU32$](|data|, |dataOffset|).
+    1. If |numMethods| > 100000,
+        1. Throw a {{RuntimeError}} exception as if a [=trap=] was executed.
+    1. If |numMethods| > 0 and |proto| is null,
+        1. Throw a {{TypeError}} exception.
+    1. Let |i| be 0.
+    1. While |i| < |numMethods|:
+        1. Let (|kindBytes|, |dataOffset|) be [=?=] [$ReadDataBytes$](|data|, |dataOffset|, 1).
+        1. Let |kind| be |kindBytes|[0].
+        1. If |kind| > 2,
+            1. Throw a {{RuntimeError}} exception as if a [=trap=] was executed.
+        1. Let (|methodName|, |dataOffset|) be [=?=] [$ReadName$](|data|, |dataOffset|).
+        1. Let (|funcAddr|, |funcIndex|) be [=?=] [$ReadFunction$](|functions|, |funcIndex|).
+        1. Let |method| be [$CreateConfiguredMethod$](|funcAddr|, |kind|, |methodName|).
+        1. Perform [=?=] [$InstallConfiguredMethod$](|proto|, |kind|, |methodName|, |method|).
+        1. Set |i| to |i| + 1.
+    1. Set |protoIndex| to |protoIndex| + 1.
+1. If |protoIndex| != |prototypesLength|, |funcIndex| != |functionsLength|, or |dataOffset| != |dataLength|,
+    1. Throw a {{RuntimeError}} exception as if a [=trap=] was executed.
+1. Return undefined.
+
+</div>
+
 <h2 id="errors">Error Condition Mappings to JavaScript</h2>
 
 Running WebAssembly programs encounter certain events which halt execution of the WebAssembly code.
@@ -2204,6 +2441,7 @@ In practice, an implementation may run out of resources for valid modules below 
 <li>The maximum size of a table is 10,000,000.</li>
 <li>The maximum size of a 32-bit memory is 65,536 pages (4 GiB).</li>
 <li>The maximum size of a 64-bit memory is 262,144 pages (16 GiB).</li>
+<li>The maximum number of methods, getters, and setters configured on a single prototype or constructor by `configureAll` is 100,000.</li>
 </ul>
 
 <h2 id="security-considerations">Security and Privacy Considerations</h2>

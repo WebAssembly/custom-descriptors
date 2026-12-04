@@ -24,6 +24,17 @@ function asWasmFunction(f, sig) {
   return builder.instantiate({ f: { f } }).exports.f;
 }
 
+function encodeU32(val) {
+  const bytes = [];
+  do {
+    let byte = val & 0x7f;
+    val >>>= 7;
+    if (val !== 0) byte |= 0x80;
+    bytes.push(byte);
+  } while (val !== 0);
+  return bytes;
+}
+
 let stringToBytes;
 
 let makeProtosArray;
@@ -439,6 +450,7 @@ test(() => {
   const MyStruct = constructors.MyStruct;
   assert_equals(proto.constructor, MyStruct);
   assert_not_equals(MyStruct, makeStructWithProto);
+  assert_equals(Object.getPrototypeOf(MyStruct), Function.prototype);
 
   assert_true(Object.hasOwn(MyStruct, "prototype"));
   assert_true(Object.hasOwn(MyStruct, "method"));
@@ -658,6 +670,8 @@ test(() => {
   );
 
   assert_equals(Object.getPrototypeOf(subProto), baseProto);
+  assert_equals(Object.getPrototypeOf(constructors.Base), Function.prototype);
+  assert_equals(Object.getPrototypeOf(constructors.Sub), constructors.Base);
   const sub = new constructors.Sub(subProto);
   assert_true(sub instanceof constructors.Sub);
   assert_true(sub instanceof constructors.Base);
@@ -689,6 +703,235 @@ test(() => {
   });
   assert_equals(Object.getPrototypeOf(childProto), baseProto);
 }, "parent prototype with constructors and methods");
+
+test(() => {
+  // Constructor prototypes follow parentidx when the parent protoconfig also
+  // configured a constructor.
+  let staticVal = 10;
+  const sMethod = asWasmFunction((x) => staticVal + x, kSig_i_i);
+  const sGet = asWasmFunction(() => staticVal, kSig_i_v);
+  const sSet = asWasmFunction((v) => { staticVal = v; }, kSig_v_i);
+  const baseOverride = asWasmFunction(() => 1, kSig_i_v);
+  const midMethod = asWasmFunction((x) => x * 2, kSig_i_i);
+  const midOverride = asWasmFunction(() => 2, kSig_i_v);
+
+  const data = [
+    3, // three prototypes
+    // 0: Base with static members and an instance "constructor" method that
+    // overwrites baseProto.constructor.
+    ...wasmSignedLeb(-1), // no parent prototype
+    1, ...stringToBytes("Base"), // constructor "Base"
+    4, // four static methods
+    0x00, ...stringToBytes("sMethod"), // static method "sMethod"
+    0x01, ...stringToBytes("sProp"), // static getter "sProp"
+    0x02, ...stringToBytes("sProp"), // static setter "sProp"
+    0x00, ...stringToBytes("override"), // static method "override"
+    1, 0x00, ...stringToBytes("constructor"), // one instance method "constructor"
+    // 1: Mid inherits from Base and overrides static "override".
+    0, // parent prototype index 0
+    1, ...stringToBytes("Mid"), // constructor "Mid"
+    2, // two static methods
+    0x00, ...stringToBytes("midMethod"), // static method "midMethod"
+    0x00, ...stringToBytes("override"), // static method "override"
+    0, // no instance methods
+    // 2: Sub inherits from Mid.
+    1, // parent prototype index 1
+    1, ...stringToBytes("Sub"), 0, // constructor "Sub", no static methods
+    0, // no instance methods
+  ];
+
+  const baseProto = {};
+  const midProto = {};
+  const subProto = {};
+  const constructors = {};
+
+  configureAll(
+    makeProtosArray([baseProto, midProto, subProto]),
+    makeMethodsArray([
+      makeStructWithProto,
+      sMethod, sGet, sSet, baseOverride,
+      getStructCount,
+      makeStructWithProto,
+      midMethod, midOverride,
+      makeStructWithProto,
+    ]),
+    makeDataArray(data),
+    constructors,
+  );
+
+  assert_equals(Object.getPrototypeOf(constructors.Base), Function.prototype);
+  assert_equals(Object.getPrototypeOf(constructors.Mid), constructors.Base);
+  assert_equals(Object.getPrototypeOf(constructors.Sub), constructors.Mid);
+
+  // Overwriting baseProto.constructor must not affect Mid's prototype.
+  assert_not_equals(baseProto.constructor, constructors.Base);
+
+  assert_equals(constructors.Base.sMethod(5), 15);
+  assert_equals(constructors.Mid.sMethod(5), 15);
+  assert_equals(constructors.Sub.sMethod(5), 15);
+  assert_equals(constructors.Sub.midMethod(6), 12);
+
+  assert_equals(constructors.Sub.sProp, 10);
+  constructors.Sub.sProp = 25;
+  assert_equals(constructors.Base.sProp, 25);
+  assert_equals(constructors.Sub.sMethod(5), 30);
+
+  assert_equals(constructors.Base.override(), 1);
+  assert_equals(constructors.Mid.override(), 2);
+  assert_equals(constructors.Sub.override(), 2);
+}, "constructor prototype inheritance");
+
+test(() => {
+  // Constructor prototypes fall back to Function.prototype when parentidx is -1
+  // or when the immediate parent protoconfig does not configure a constructor.
+
+  // 1. Immediate parent has no constructorconfig.
+  const noParentCtorData = [
+    2, // two prototypes
+    ...wasmSignedLeb(-1), // proto 0: no parent prototype
+    0, 0, // no constructor or methods
+    0, // proto 1: parent prototype index 0
+    1, ...stringToBytes("Child"), 0, // constructor "Child", no static methods
+    0, // no instance methods
+  ];
+  const parentProto = {};
+  const childProto = {};
+  const noParentCtorCtors = {};
+  configureAll(
+    makeProtosArray([parentProto, childProto]),
+    makeMethodsArray([makeStructWithProto]),
+    makeDataArray(noParentCtorData),
+    noParentCtorCtors,
+  );
+  assert_equals(Object.getPrototypeOf(childProto), parentProto);
+  assert_equals(Object.getPrototypeOf(noParentCtorCtors.Child), Function.prototype);
+
+  // 2. Grandparent has a constructorconfig, but immediate parent does not.
+  const skipCtorData = [
+    3, // three prototypes
+    ...wasmSignedLeb(-1), // proto 0: no parent prototype
+    1, ...stringToBytes("GrandParent"), 0, // constructor "GrandParent", no static methods
+    0, // no instance methods
+    0, // proto 1: parent prototype index 0
+    0, 0, // no constructor or methods
+    1, // proto 2: parent prototype index 1
+    1, ...stringToBytes("GrandChild"), 0, // constructor "GrandChild", no static methods
+    0, // no instance methods
+  ];
+  const gpProto = {};
+  const midProto = {};
+  const gcProto = {};
+  const skipCtorCtors = {};
+  configureAll(
+    makeProtosArray([gpProto, midProto, gcProto]),
+    makeMethodsArray([makeStructWithProto, makeStructWithProto]),
+    makeDataArray(skipCtorData),
+    skipCtorCtors,
+  );
+  assert_equals(Object.getPrototypeOf(midProto), gpProto);
+  assert_equals(Object.getPrototypeOf(gcProto), midProto);
+  assert_equals(Object.getPrototypeOf(skipCtorCtors.GrandParent), Function.prototype);
+  assert_equals(Object.getPrototypeOf(skipCtorCtors.GrandChild), Function.prototype);
+
+  // 3. Parent already has a .constructor property, but no constructorconfig.
+  class JSBase {}
+  const subProto = {};
+  const jsParentCtors = {};
+  configureAll(
+    makeProtosArray([JSBase.prototype, subProto]),
+    makeMethodsArray([makeStructWithProto]),
+    makeDataArray(noParentCtorData),
+    jsParentCtors,
+  );
+  assert_equals(Object.getPrototypeOf(subProto), JSBase.prototype);
+  assert_equals(Object.getPrototypeOf(jsParentCtors.Child), Function.prototype);
+}, "constructor prototype defaults to Function.prototype");
+
+test(() => {
+  // Both static and instance method counts are limited to 100,000 entries per
+  // constructor/prototype, trapping at the vector length before installing any
+  // methods.
+  const kMaxMethods = 100000;
+
+  // 1. Instance method limit traps before installing the first method.
+  for (const overLimit of [kMaxMethods + 1, 0xffffffff]) {
+    const proto = {};
+    assert_throws_js(WebAssembly.RuntimeError, () => {
+      configureAll(
+        makeProtosArray([proto]),
+        makeMethodsArray([getStructCount]),
+        makeDataArray([
+          1, // one prototype
+          ...wasmSignedLeb(-1), // no parent prototype
+          0, // no constructor
+          ...encodeU32(overLimit), // instance method count over limit
+          0x00, ...stringToBytes("first"), // instance method "first"
+        ]),
+        null,
+      );
+    });
+    assert_false(Object.hasOwn(proto, "first"));
+  }
+
+  // 2. Static method limit traps before installing the first static method.
+  for (const overLimit of [kMaxMethods + 1, 0xffffffff]) {
+    const ctors = {};
+    assert_throws_js(WebAssembly.RuntimeError, () => {
+      configureAll(
+        makeProtosArray([{}]),
+        makeMethodsArray([makeStructWithProto, getStructCount]),
+        makeDataArray([
+          1, // one prototype
+          ...wasmSignedLeb(-1), // no parent prototype
+          1, ...stringToBytes("Foo"), // constructor "Foo"
+          ...encodeU32(overLimit), // static method count over limit
+          0x00, ...stringToBytes("first"), // static method "first"
+        ]),
+        ctors,
+      );
+    });
+    assert_true(Object.hasOwn(ctors, "Foo"));
+    assert_false(Object.hasOwn(ctors.Foo, "first"));
+  }
+
+  // 3. Constructor and its static method remain installed if instance method
+  // count then exceeds the limit.
+  const proto3 = {};
+  const ctors3 = {};
+  assert_throws_js(WebAssembly.RuntimeError, () => {
+    configureAll(
+      makeProtosArray([proto3]),
+      makeMethodsArray([makeStructWithProto, getStructCount, getStructCount]),
+      makeDataArray([
+        1, // one prototype
+        ...wasmSignedLeb(-1), // no parent prototype
+        1, ...stringToBytes("Foo"), // constructor "Foo"
+        1, 0x00, ...stringToBytes("s"), // one static method "s"
+        ...encodeU32(kMaxMethods + 1), // instance method count over limit
+        0x00, ...stringToBytes("first"), // instance method "first"
+      ]),
+      ctors3,
+    );
+  });
+  assert_true(Object.hasOwn(ctors3.Foo, "s"));
+  assert_false(Object.hasOwn(proto3, "first"));
+
+  // 4. Over-limit instance method count on null prototype throws RuntimeError
+  // at the vector length check (before TypeError for null prototype).
+  assert_throws_js(WebAssembly.RuntimeError, () => {
+    configureAll(
+      makeProtosArray([null]),
+      makeMethodsArray([]),
+      makeDataArray([
+        1, // one prototype
+        ...wasmSignedLeb(-1), // no parent prototype
+        0, // no constructor
+        ...encodeU32(kMaxMethods + 1), // instance method count over limit
+      ]),
+      null,
+    );
+  });
+}, "method count limits");
 
 test(() => {
   // A prototype cannot be its own parent.

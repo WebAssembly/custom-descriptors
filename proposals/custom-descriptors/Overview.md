@@ -747,12 +747,12 @@ data ::= vec(protoconfig)
 
 protoconfig ::= parentidx
                 vec(constructorconfig) (with size <= 1)
-                vec(methodconfig)
+                vec(methodconfig) (with size <= 100,000)
 
 parentidx ::= s32 ;; -1 for no parent, otherwise parent index
 
 constructorconfig ::= constructorname:name
-                      vec(methodconfig)
+                      vec(methodconfig) (with size <= 100,000)
 
 methodconfig ::= 0x00 name ;; method
                | 0x01 name ;; getter
@@ -779,6 +779,10 @@ to be able to be optionally called with `new` in JS.
 The wrapper is set as the current constructor,
 installed as the "constructor" property of the current prototype,
 and installed with the given name on the constructors object.
+If the `protoconfig` has a `parentidx` other than -1
+and the `protoconfig` at `parentidx` also had a `constructorconfig`,
+the prototype of the current constructor is set to that parent constructor;
+otherwise, its prototype is `%Function.prototype%`.
 
 For each `methodconfig` inside a `constructorconfig`,
 the current function is installed with the given name and type
@@ -792,6 +796,13 @@ For each top-level `methodconfig` inside a `protoconfig`,
 to take its JS-side receiver as its Wasm-side first parameter.
 The wrapper is installed with the given name and type
 on the current prototype.
+
+Each `vec(methodconfig)`
+(for static methods on a constructor or instance methods on a prototype)
+may have at most 100,000 entries.
+If a `vec(methodconfig)` length exceeds 100,000,
+`configureAll` traps with a `WebAssembly.RuntimeError`
+before installing any methods on the current constructor or prototype.
 
 Errors are detected lazily,
 so user-visible partial modifications may have occured

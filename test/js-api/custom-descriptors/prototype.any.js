@@ -12,19 +12,43 @@ const kAllowedPrototypes = [
 let exports = {};
 
 function addTypes(builder, fields) {
+  // Simple struct and descriptor types with no meta-descriptor.
   builder.startRecGroup();
   const descIndex = builder.nextTypeIndex() + 1;
-  const metaIndex = descIndex + 1;
   const structIndex = builder.addStruct({descriptor: descIndex});
-  builder.addStruct({describes: structIndex, descriptor: metaIndex, fields});
-  builder.addStruct({describes: descIndex, fields});
+  builder.addStruct({describes: structIndex, fields});
   builder.endRecGroup();
-  return {structIndex, descIndex, metaIndex};
+
+  // Struct, descriptor, and meta-descriptor types.
+  builder.startRecGroup();
+  const descIndex2 = builder.nextTypeIndex() + 1;
+  const metaIndex = descIndex2 + 1;
+  const structIndex2 = builder.addStruct({descriptor: descIndex2});
+  builder.addStruct({describes: structIndex2, descriptor: metaIndex, fields});
+  builder.addStruct({describes: descIndex2, fields});
+  builder.endRecGroup();
+
+  return {
+    structIndex,
+    descIndex,
+    structIndex2,
+    descIndex2,
+    metaIndex,
+  };
 }
 
 setup(() => {
   const builder = new WasmModuleBuilder();
-  const {structIndex, descIndex, metaIndex} = addTypes(builder, [
+  // `structIndex` and `descIndex` are the simple struct and descriptor types
+  // without a meta-descriptor; `structIndex2`, `descIndex2`, and `metaIndex`
+  // form the 3-type chain with a meta-descriptor.
+  const {
+    structIndex,
+    descIndex,
+    structIndex2,
+    descIndex2,
+    metaIndex,
+  } = addTypes(builder, [
     makeField(kWasmExternRef, false),
   ]);
 
@@ -33,33 +57,54 @@ setup(() => {
                  makeSig([kWasmExternRef], [wasmRefType(structIndex)]))
     .addBody([
       kExprLocalGet, 0,
-      kExprRefNull, kExternRefCode,
-      kGCPrefix, kExprStructNew, metaIndex,
-      kGCPrefix, kExprStructNewDesc, descIndex,
+      kGCPrefix, kExprStructNew, descIndex,
       kGCPrefix, kExprStructNewDesc, structIndex,
     ])
     .exportFunc();
 
   builder
+    .addFunction("makeStructWithMetaDescAndPrototype",
+                 makeSig([kWasmExternRef, kWasmExternRef], [wasmRefType(structIndex2)]))
+    .addBody([
+      kExprLocalGet, 0,
+      kExprLocalGet, 1,
+      kGCPrefix, kExprStructNew, metaIndex,
+      kGCPrefix, kExprStructNewDesc, descIndex2,
+      kGCPrefix, kExprStructNewDesc, structIndex2,
+    ])
+    .exportFunc();
+
+  builder
     .addFunction("makeDescriptorWithPrototype",
-                 makeSig([kWasmExternRef], [wasmRefType(descIndex)]))
+                 makeSig([kWasmExternRef], [wasmRefType(descIndex2)]))
     .addBody([
       kExprRefNull, kExternRefCode,
       kExprLocalGet, 0,
       kGCPrefix, kExprStructNew, metaIndex,
-      kGCPrefix, kExprStructNewDesc, descIndex,
+      kGCPrefix, kExprStructNewDesc, descIndex2,
+    ])
+    .exportFunc();
+
+  builder
+    .addFunction("getDescriptor",
+                 makeSig([wasmRefType(structIndex2)], [wasmRefType(descIndex2)]))
+    .addBody([
+      kExprLocalGet, 0,
+      kGCPrefix, kExprRefGetDesc, structIndex2,
     ])
     .exportFunc();
 
   exports = builder.instantiate({}).exports;
   kAllowedPrototypes.push(
     exports.makeStructWithPrototype(null),
+    exports.makeStructWithMetaDescAndPrototype(null, null),
     exports.makeDescriptorWithPrototype(null),
   );
 });
 
 for (const [label, make] of [
   ["struct", (proto) => exports.makeStructWithPrototype(proto)],
+  ["struct with meta-descriptor", (proto) => exports.makeStructWithMetaDescAndPrototype(proto, null)],
   ["descriptor", (proto) => exports.makeDescriptorWithPrototype(proto)],
 ]) {
   test(() => {
@@ -77,172 +122,6 @@ for (const [label, make] of [
       assert_equals(Object.getPrototypeOf(obj), null);
     }
   }, `disallowed prototype (${label})`);
-
-  test(() => {
-    // Check that prototype identity is as expected when allocated in globals.
-    const builder = new WasmModuleBuilder();
-    const {structIndex, descIndex, metaIndex} = addTypes(builder, [
-      makeField(kWasmExternRef, false),
-    ]);
-
-    builder.addImportedGlobal("env", "proto", kWasmExternRef);
-    const structGlobal = builder.addGlobal(wasmRefType(structIndex), false, [
-      kExprGlobalGet, 0,
-      kExprRefNull, kExternRefCode,
-      kGCPrefix, kExprStructNew, metaIndex,
-      kGCPrefix, kExprStructNewDesc, descIndex,
-      kGCPrefix, kExprStructNewDesc, structIndex,
-    ]);
-    const descGlobal = builder.addGlobal(wasmRefType(descIndex), false, [
-      kExprRefNull, kExternRefCode,
-      kExprGlobalGet, 0,
-      kGCPrefix, kExprStructNew, metaIndex,
-      kGCPrefix, kExprStructNewDesc, descIndex,
-    ]);
-    builder.addExportOfKind("struct", kExternalGlobal, structGlobal.index);
-    builder.addExportOfKind("descriptor", kExternalGlobal, descGlobal.index);
-
-    let module = builder.toModule();
-
-    for (let proto of kAllowedPrototypes) {
-      let instance = new WebAssembly.Instance(module, {env: {proto}});
-      assert_equals(Object.getPrototypeOf(instance.exports[label].value), proto);
-    }
-    for (let proto of kDisallowedPrototypes) {
-      let instance = new WebAssembly.Instance(module, {env: {proto}});
-      assert_equals(Object.getPrototypeOf(instance.exports[label].value), null);
-    }
-  }, `global prototype (${label})`);
-
-  test(() => {
-    // Check that a mutable field does not work.
-    const builder = new WasmModuleBuilder();
-    const {structIndex, descIndex, metaIndex} = addTypes(builder, [
-      makeField(kWasmExternRef, true),
-    ]);
-
-    builder
-      .addFunction("struct",
-                   makeSig([kWasmExternRef], [wasmRefType(structIndex)]))
-      .addBody([
-        kExprLocalGet, 0,
-        kExprRefNull, kExternRefCode,
-        kGCPrefix, kExprStructNew, metaIndex,
-        kGCPrefix, kExprStructNewDesc, descIndex,
-        kGCPrefix, kExprStructNewDesc, structIndex,
-      ])
-      .exportFunc();
-
-    builder
-      .addFunction("descriptor",
-                   makeSig([kWasmExternRef], [wasmRefType(descIndex)]))
-      .addBody([
-        kExprRefNull, kExternRefCode,
-        kExprLocalGet, 0,
-        kGCPrefix, kExprStructNew, metaIndex,
-        kGCPrefix, kExprStructNewDesc, descIndex,
-      ])
-      .exportFunc();
-
-    let makeObj = builder.instantiate({}).exports[label];
-    for (let proto of kAllowedPrototypes) {
-      assert_equals(Object.getPrototypeOf(makeObj(proto)), null);
-    }
-    for (let proto of kDisallowedPrototypes) {
-      assert_equals(Object.getPrototypeOf(makeObj(proto)), null);
-    }
-  }, `mutable field (${label})`);
-
-  test(() => {
-    // Check that the second field does not work.
-    const builder = new WasmModuleBuilder();
-    const {structIndex, descIndex, metaIndex} = addTypes(builder, [
-      makeField(kWasmI32, false),
-      makeField(kWasmExternRef, false),
-    ]);
-
-    builder
-      .addFunction("struct",
-                   makeSig([kWasmExternRef], [wasmRefType(structIndex)]))
-      .addBody([
-        kExprI32Const, 0,
-        kExprLocalGet, 0,
-        kExprI32Const, 0,
-        kExprRefNull, kExternRefCode,
-        kGCPrefix, kExprStructNew, metaIndex,
-        kGCPrefix, kExprStructNewDesc, descIndex,
-        kGCPrefix, kExprStructNewDesc, structIndex,
-      ])
-      .exportFunc();
-
-    builder
-      .addFunction("descriptor",
-                   makeSig([kWasmExternRef], [wasmRefType(descIndex)]))
-      .addBody([
-        kExprI32Const, 0,
-        kExprRefNull, kExternRefCode,
-        kExprI32Const, 0,
-        kExprLocalGet, 0,
-        kGCPrefix, kExprStructNew, metaIndex,
-        kGCPrefix, kExprStructNewDesc, descIndex,
-      ])
-      .exportFunc();
-
-    let makeObj = builder.instantiate({}).exports[label];
-    for (let proto of kAllowedPrototypes) {
-      assert_equals(Object.getPrototypeOf(makeObj(proto)), null);
-    }
-    for (let proto of kDisallowedPrototypes) {
-      assert_equals(Object.getPrototypeOf(makeObj(proto)), null);
-    }
-  }, `second field (${label})`);
-
-  test(() => {
-    // Check that using a non-nullable extern reference works.
-    const builder = new WasmModuleBuilder();
-    const {structIndex, descIndex, metaIndex} = addTypes(builder, [
-      makeField(wasmRefType(kWasmExternRef), false),
-    ]);
-
-    builder
-      .addFunction("struct",
-                   makeSig([wasmRefType(kWasmExternRef)], [wasmRefType(structIndex)]))
-      .addBody([
-        kExprLocalGet, 0,
-        kExprI32Const, 0,
-        kGCPrefix, kExprRefI31,
-        kGCPrefix, kExprExternExternalize,
-        kGCPrefix, kExprStructNew, metaIndex,
-        kGCPrefix, kExprStructNewDesc, descIndex,
-        kGCPrefix, kExprStructNewDesc, structIndex,
-      ])
-      .exportFunc();
-
-    builder
-      .addFunction("descriptor",
-                   makeSig([wasmRefType(kWasmExternRef)], [wasmRefType(descIndex)]))
-      .addBody([
-        kExprI32Const, 0,
-        kGCPrefix, kExprRefI31,
-        kGCPrefix, kExprExternExternalize,
-        kExprLocalGet, 0,
-        kGCPrefix, kExprStructNew, metaIndex,
-        kGCPrefix, kExprStructNewDesc, descIndex,
-      ])
-      .exportFunc();
-
-    let makeObj = builder.instantiate({}).exports[label];
-    for (let proto of kAllowedPrototypes) {
-      assert_equals(Object.getPrototypeOf(makeObj(proto)), proto);
-    }
-    for (let proto of kDisallowedPrototypes) {
-      if (proto == null) {
-        // Avoid TypeError when passing null as a non-nullable reference.
-        continue;
-      }
-      assert_equals(Object.getPrototypeOf(makeObj(proto)), null);
-    }
-  }, `non-nullable field (${label})`);
 
   test(() => {
     const proto = {
@@ -485,3 +364,278 @@ for (const [label, make] of [
     assert_equals(JSON.stringify({ x: withToJSON }), '{"x":{"key":"x","isSelf":true}}');
   }, `JSON.stringify with prototype (${label})`);
 }
+
+test(() => {
+  // Check that prototype identity is as expected when allocated in globals.
+  const builder = new WasmModuleBuilder();
+  const {
+    structIndex,
+    descIndex,
+    structIndex2,
+    descIndex2,
+    metaIndex,
+  } = addTypes(builder, [
+    makeField(kWasmExternRef, false),
+  ]);
+
+  builder.addImportedGlobal("env", "proto", kWasmExternRef);
+  const structGlobal = builder.addGlobal(wasmRefType(structIndex), false, [
+    kExprGlobalGet, 0,
+    kGCPrefix, kExprStructNew, descIndex,
+    kGCPrefix, kExprStructNewDesc, structIndex,
+  ]);
+  const structGlobal2 = builder.addGlobal(wasmRefType(structIndex2), false, [
+    kExprGlobalGet, 0,
+    kExprRefNull, kExternRefCode,
+    kGCPrefix, kExprStructNew, metaIndex,
+    kGCPrefix, kExprStructNewDesc, descIndex2,
+    kGCPrefix, kExprStructNewDesc, structIndex2,
+  ]);
+  const descGlobal = builder.addGlobal(wasmRefType(descIndex2), false, [
+    kExprRefNull, kExternRefCode,
+    kExprGlobalGet, 0,
+    kGCPrefix, kExprStructNew, metaIndex,
+    kGCPrefix, kExprStructNewDesc, descIndex2,
+  ]);
+  builder.addExportOfKind("struct", kExternalGlobal, structGlobal.index);
+  builder.addExportOfKind("structWithMetaDesc", kExternalGlobal, structGlobal2.index);
+  builder.addExportOfKind("descriptor", kExternalGlobal, descGlobal.index);
+
+  let module = builder.toModule();
+
+  for (let proto of kAllowedPrototypes) {
+    let {struct, structWithMetaDesc, descriptor} =
+      new WebAssembly.Instance(module, {env: {proto}}).exports;
+    assert_equals(Object.getPrototypeOf(struct.value), proto);
+    assert_equals(Object.getPrototypeOf(structWithMetaDesc.value), proto);
+    assert_equals(Object.getPrototypeOf(descriptor.value), proto);
+  }
+  for (let proto of kDisallowedPrototypes) {
+    let {struct, structWithMetaDesc, descriptor} =
+      new WebAssembly.Instance(module, {env: {proto}}).exports;
+    assert_equals(Object.getPrototypeOf(struct.value), null);
+    assert_equals(Object.getPrototypeOf(structWithMetaDesc.value), null);
+    assert_equals(Object.getPrototypeOf(descriptor.value), null);
+  }
+}, "global prototype");
+
+test(() => {
+  // Check that a mutable field does not work.
+  const builder = new WasmModuleBuilder();
+  const {
+    structIndex,
+    descIndex,
+    structIndex2,
+    descIndex2,
+    metaIndex,
+  } = addTypes(builder, [
+    makeField(kWasmExternRef, true),
+  ]);
+
+  builder
+    .addFunction("makeStructWithPrototype",
+                 makeSig([kWasmExternRef], [wasmRefType(structIndex)]))
+    .addBody([
+      kExprLocalGet, 0,
+      kGCPrefix, kExprStructNew, descIndex,
+      kGCPrefix, kExprStructNewDesc, structIndex,
+    ])
+    .exportFunc();
+
+  builder
+    .addFunction("makeStructWithMetaDescAndPrototype",
+                 makeSig([kWasmExternRef], [wasmRefType(structIndex2)]))
+    .addBody([
+      kExprLocalGet, 0,
+      kExprRefNull, kExternRefCode,
+      kGCPrefix, kExprStructNew, metaIndex,
+      kGCPrefix, kExprStructNewDesc, descIndex2,
+      kGCPrefix, kExprStructNewDesc, structIndex2,
+    ])
+    .exportFunc();
+
+  builder
+    .addFunction("makeDescriptorWithPrototype",
+                 makeSig([kWasmExternRef], [wasmRefType(descIndex2)]))
+    .addBody([
+      kExprRefNull, kExternRefCode,
+      kExprLocalGet, 0,
+      kGCPrefix, kExprStructNew, metaIndex,
+      kGCPrefix, kExprStructNewDesc, descIndex2,
+    ])
+    .exportFunc();
+
+  let instanceExports = builder.instantiate({}).exports;
+  for (let make of [
+    instanceExports.makeStructWithPrototype,
+    instanceExports.makeStructWithMetaDescAndPrototype,
+    instanceExports.makeDescriptorWithPrototype,
+  ]) {
+    for (let proto of kAllowedPrototypes) {
+      assert_equals(Object.getPrototypeOf(make(proto)), null);
+    }
+    for (let proto of kDisallowedPrototypes) {
+      assert_equals(Object.getPrototypeOf(make(proto)), null);
+    }
+  }
+}, "mutable field");
+
+test(() => {
+  // Check that the second field does not work.
+  const builder = new WasmModuleBuilder();
+  const {
+    structIndex,
+    descIndex,
+    structIndex2,
+    descIndex2,
+    metaIndex,
+  } = addTypes(builder, [
+    makeField(kWasmI32, false),
+    makeField(kWasmExternRef, false),
+  ]);
+
+  builder
+    .addFunction("makeStructWithPrototype",
+                 makeSig([kWasmExternRef], [wasmRefType(structIndex)]))
+    .addBody([
+      kExprI32Const, 0,
+      kExprLocalGet, 0,
+      kGCPrefix, kExprStructNew, descIndex,
+      kGCPrefix, kExprStructNewDesc, structIndex,
+    ])
+    .exportFunc();
+
+  builder
+    .addFunction("makeStructWithMetaDescAndPrototype",
+                 makeSig([kWasmExternRef], [wasmRefType(structIndex2)]))
+    .addBody([
+      kExprI32Const, 0,
+      kExprLocalGet, 0,
+      kExprI32Const, 0,
+      kExprRefNull, kExternRefCode,
+      kGCPrefix, kExprStructNew, metaIndex,
+      kGCPrefix, kExprStructNewDesc, descIndex2,
+      kGCPrefix, kExprStructNewDesc, structIndex2,
+    ])
+    .exportFunc();
+
+  builder
+    .addFunction("makeDescriptorWithPrototype",
+                 makeSig([kWasmExternRef], [wasmRefType(descIndex2)]))
+    .addBody([
+      kExprI32Const, 0,
+      kExprRefNull, kExternRefCode,
+      kExprI32Const, 0,
+      kExprLocalGet, 0,
+      kGCPrefix, kExprStructNew, metaIndex,
+      kGCPrefix, kExprStructNewDesc, descIndex2,
+    ])
+    .exportFunc();
+
+  let instanceExports = builder.instantiate({}).exports;
+  for (let make of [
+    instanceExports.makeStructWithPrototype,
+    instanceExports.makeStructWithMetaDescAndPrototype,
+    instanceExports.makeDescriptorWithPrototype,
+  ]) {
+    for (let proto of kAllowedPrototypes) {
+      assert_equals(Object.getPrototypeOf(make(proto)), null);
+    }
+    for (let proto of kDisallowedPrototypes) {
+      assert_equals(Object.getPrototypeOf(make(proto)), null);
+    }
+  }
+}, "second field");
+
+test(() => {
+  // Check that using a non-nullable extern reference works.
+  const builder = new WasmModuleBuilder();
+  const {
+    structIndex,
+    descIndex,
+    structIndex2,
+    descIndex2,
+    metaIndex,
+  } = addTypes(builder, [
+    makeField(wasmRefType(kWasmExternRef), false),
+  ]);
+
+  builder
+    .addFunction("makeStructWithPrototype",
+                 makeSig([wasmRefType(kWasmExternRef)], [wasmRefType(structIndex)]))
+    .addBody([
+      kExprLocalGet, 0,
+      kGCPrefix, kExprStructNew, descIndex,
+      kGCPrefix, kExprStructNewDesc, structIndex,
+    ])
+    .exportFunc();
+
+  builder
+    .addFunction("makeStructWithMetaDescAndPrototype",
+                 makeSig([wasmRefType(kWasmExternRef)], [wasmRefType(structIndex2)]))
+    .addBody([
+      kExprLocalGet, 0,
+      kExprI32Const, 0,
+      kGCPrefix, kExprRefI31,
+      kGCPrefix, kExprExternExternalize,
+      kGCPrefix, kExprStructNew, metaIndex,
+      kGCPrefix, kExprStructNewDesc, descIndex2,
+      kGCPrefix, kExprStructNewDesc, structIndex2,
+    ])
+    .exportFunc();
+
+  builder
+    .addFunction("makeDescriptorWithPrototype",
+                 makeSig([wasmRefType(kWasmExternRef)], [wasmRefType(descIndex2)]))
+    .addBody([
+      kExprI32Const, 0,
+      kGCPrefix, kExprRefI31,
+      kGCPrefix, kExprExternExternalize,
+      kExprLocalGet, 0,
+      kGCPrefix, kExprStructNew, metaIndex,
+      kGCPrefix, kExprStructNewDesc, descIndex2,
+    ])
+    .exportFunc();
+
+  let instanceExports = builder.instantiate({}).exports;
+  for (let make of [
+    instanceExports.makeStructWithPrototype,
+    instanceExports.makeStructWithMetaDescAndPrototype,
+    instanceExports.makeDescriptorWithPrototype,
+  ]) {
+    for (let proto of kAllowedPrototypes) {
+      assert_equals(Object.getPrototypeOf(make(proto)), proto);
+    }
+    for (let proto of kDisallowedPrototypes) {
+      if (proto == null) {
+        // Avoid TypeError when passing null as a non-nullable reference.
+        continue;
+      }
+      assert_equals(Object.getPrototypeOf(make(proto)), null);
+    }
+  }
+}, "non-nullable field");
+
+test(() => {
+  const protoA = { a: 1 };
+  const protoB = { b: 2 };
+
+  const both = exports.makeStructWithMetaDescAndPrototype(protoA, protoB);
+  const bothDesc = exports.getDescriptor(both);
+  assert_equals(Object.getPrototypeOf(both), protoA);
+  assert_equals(Object.getPrototypeOf(bothDesc), protoB);
+  assert_equals(both.a, 1);
+  assert_equals(both.b, undefined);
+  assert_equals(bothDesc.a, undefined);
+  assert_equals(bothDesc.b, 2);
+
+  const structOnly = exports.makeStructWithMetaDescAndPrototype(protoA, null);
+  const structOnlyDesc = exports.getDescriptor(structOnly);
+  assert_equals(Object.getPrototypeOf(structOnly), protoA);
+  assert_equals(Object.getPrototypeOf(structOnlyDesc), null);
+
+  const descOnly = exports.makeStructWithMetaDescAndPrototype(null, protoB);
+  const descOnlyDesc = exports.getDescriptor(descOnly);
+  assert_equals(Object.getPrototypeOf(descOnly), null);
+  assert_equals(Object.getPrototypeOf(descOnlyDesc), protoB);
+}, "independent prototypes on struct and descriptor");

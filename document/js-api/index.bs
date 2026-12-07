@@ -2150,7 +2150,7 @@ The <dfn abstract-op lt="ReadDataBytes">ReadDataBytes(|data|, |offset|, |count|)
 The <dfn abstract-op lt="ReadU32">ReadU32(|data|, |offset|)</dfn> abstract operation, when invoked, performs the following steps:
 
 1. Decode an unsigned 32-bit integer [=binary u32|u32=] according to the WebAssembly binary format from the elements of |data| starting at index |offset|.
-1. If decoding fails or reaches the end of |data|,
+1. If decoding fails, or would require reading an element at an index greater than or equal to the number of elements in |data|,
     1. Throw a {{RuntimeError}} exception as if a [=trap=] was executed.
 1. Let |value| be the decoded integer and |nextOffset| be the index in |data| immediately following the decoded bytes.
 1. Return (|value|, |nextOffset|).
@@ -2162,7 +2162,7 @@ The <dfn abstract-op lt="ReadU32">ReadU32(|data|, |offset|)</dfn> abstract opera
 The <dfn abstract-op lt="ReadS32">ReadS32(|data|, |offset|)</dfn> abstract operation, when invoked, performs the following steps:
 
 1. Decode a signed 32-bit integer [=binary s32|s32=] according to the WebAssembly binary format from the elements of |data| starting at index |offset|.
-1. If decoding fails or reaches the end of |data|,
+1. If decoding fails, or would require reading an element at an index greater than or equal to the number of elements in |data|,
     1. Throw a {{RuntimeError}} exception as if a [=trap=] was executed.
 1. Let |value| be the decoded integer and |nextOffset| be the index in |data| immediately following the decoded bytes.
 1. Return (|value|, |nextOffset|).
@@ -2201,22 +2201,20 @@ The <dfn abstract-op lt="ReadFunction">ReadFunction(|functions|, |index|)</dfn> 
 
 The <dfn abstract-op lt="CreateConfiguredConstructor">CreateConfiguredConstructor(|funcaddr|, |name|, |proto|, |parentConstructor|)</dfn> abstract operation, when invoked, performs the following steps:
 
-1. Let |steps| be the following steps:
-    1. When invoked via \[[Call]] with arguments |argValues|, return [=?=] [=call an Exported Function=] with |funcaddr| and |argValues|.
-    1. When invoked via \[[Construct]] with arguments |argValues| and new target |newTarget|:
-        1. Let |result| be [=?=] [=call an Exported Function=] with |funcaddr| and |argValues|.
-        1. If |result| [=is an Object=], return |result|.
-        1. Return [=?=] [$OrdinaryCreateFromConstructor$](|newTarget|, "%Object.prototype%").
+1. Let |steps| be the following steps, given a [=list=] of arguments |argValues|:
+    1. Let |result| be [=?=] [=call an Exported Function=] with |funcaddr| and |argValues|.
+    1. If NewTarget is undefined, return |result|.
+    1. If |result| [=is an Object=], return |result|.
+    1. Return [=?=] [$OrdinaryCreateFromConstructor$](NewTarget, "%Object.prototype%").
 1. Let |realm| be the [=current Realm=].
 1. Let |store| be the [=surrounding agent=]'s [=associated store=].
 1. Let |functype| be [=func_type=](|store|, |funcaddr|).
 1. Let [=comp-type/func=] |paramTypes| → <var ignore>resultTypes</var> be the [=expansion=] of |functype|.
 1. Let |arity| be |paramTypes|'s [=list/size=].
-1. If |parentConstructor| is null,
-    1. Let |constructor| be [$CreateBuiltinFunction$](|steps|, |arity|, |name|, « », |realm|).
-1. Else,
-    1. Let |constructor| be [$CreateBuiltinFunction$](|steps|, |arity|, |name|, « », |realm|, |parentConstructor|).
-1. Perform [=!=] [$DefinePropertyOrThrow$](|constructor|, "prototype", PropertyDescriptor { \[[Value]]: |proto|, \[[Writable]]: false, \[[Enumerable]]: false, \[[Configurable]]: false }).
+1. If |parentConstructor| is null, let |constructorProto| be |realm|.\[[Intrinsics]].\[[%Function.prototype%]].
+1. Otherwise, let |constructorProto| be |parentConstructor|.
+1. Let |constructor| be [$CreateBuiltinFunction$](|steps|, |arity|, |name|, « », |realm|, |constructorProto|).
+1. Perform [$MakeConstructor$](|constructor|, false, |proto|).
 1. Return |constructor|.
 
 </div>
@@ -2236,9 +2234,9 @@ The <dfn abstract-op lt="CreateConfiguredMethod">CreateConfiguredMethod(|funcadd
 1. If |kind| is 0,
     1. Return [$CreateBuiltinFunction$](|steps|, |arity|, |name|, « », |realm|).
 1. If |kind| is 1,
-    1. Return [$CreateBuiltinFunction$](|steps|, |arity|, |name|, « », |realm|, undefined, "get").
+    1. Return [$CreateBuiltinFunction$](|steps|, |arity|, |name|, « », |realm|, |realm|.\[[Intrinsics]].\[[%Function.prototype%]], "get").
 1. Assert: |kind| is 2.
-1. Return [$CreateBuiltinFunction$](|steps|, |arity|, |name|, « », |realm|, undefined, "set").
+1. Return [$CreateBuiltinFunction$](|steps|, |arity|, |name|, « », |realm|, |realm|.\[[Intrinsics]].\[[%Function.prototype%]], "set").
 
 </div>
 

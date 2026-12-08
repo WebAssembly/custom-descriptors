@@ -2150,7 +2150,7 @@ The <dfn abstract-op lt="ReadDataBytes">ReadDataBytes(|data|, |offset|, |count|)
 The <dfn abstract-op lt="ReadU32">ReadU32(|data|, |offset|)</dfn> abstract operation, when invoked, performs the following steps:
 
 1. Decode an unsigned 32-bit integer [=binary u32|u32=] according to the WebAssembly binary format from the elements of |data| starting at index |offset|.
-1. If decoding fails, or would require reading an element at an index greater than or equal to the number of elements in |data|,
+1. If decoding fails or would read past the end of |data|,
     1. Throw a {{RuntimeError}} exception as if a [=trap=] was executed.
 1. Let |value| be the decoded integer and |nextOffset| be the index in |data| immediately following the decoded bytes.
 1. Return (|value|, |nextOffset|).
@@ -2162,7 +2162,7 @@ The <dfn abstract-op lt="ReadU32">ReadU32(|data|, |offset|)</dfn> abstract opera
 The <dfn abstract-op lt="ReadS32">ReadS32(|data|, |offset|)</dfn> abstract operation, when invoked, performs the following steps:
 
 1. Decode a signed 32-bit integer [=binary s32|s32=] according to the WebAssembly binary format from the elements of |data| starting at index |offset|.
-1. If decoding fails, or would require reading an element at an index greater than or equal to the number of elements in |data|,
+1. If decoding fails or would read past the end of |data|,
     1. Throw a {{RuntimeError}} exception as if a [=trap=] was executed.
 1. Let |value| be the decoded integer and |nextOffset| be the index in |data| immediately following the decoded bytes.
 1. Return (|value|, |nextOffset|).

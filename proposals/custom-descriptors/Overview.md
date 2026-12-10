@@ -714,8 +714,8 @@ imported prototypes.
 
 ### Configuration API
 
-The name of the new builtin module is `"wasm:js-prototypes"`.
-It is enabled by including `"js-prototypes"` in the `builtins` option list
+The name of the new builtin module is `"wasm:js/prototypes"`.
+It is enabled by including `"js/prototypes"` in the `builtins` option list
 passed to `WebAssembly.compile` and other functions that take `compileOptions`.
 
 The new builtin module contains one function, `"configureAll"`.
@@ -852,7 +852,7 @@ and additionally expose a constructor:
   ;; The object where configured constructors will be installed.
   (import "env" "constructors" (global $constructors externref))
 
-  (import "wasm:js-prototypes" "configureAll"
+  (import "wasm:js/prototypes" "configureAll"
     (func $configureAll (type $configureAll)))
 
   ;; Segments used to create arrays passed to $configureAll
@@ -949,7 +949,7 @@ let imports = {
     "env": { constructors },
 };
 
-let compileOptions = { builtins: ["js-prototypes"] };
+let compileOptions = { builtins: ["js/prototypes"] };
 
 let buffer = readbuffer("counter.wasm");
 

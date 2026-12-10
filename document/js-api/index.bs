@@ -2124,7 +2124,7 @@ When this builtin is invoked with parameters |first| and |second|, the following
 
 <h3 id="builtins-js-prototypes">Prototype Builtins</h3>
 
-Prototype builtins initialize JavaScript prototype objects and constructors for WebAssembly types. The [=builtin-set/name=] for this set is `js-prototypes`, and the [=builtin-set/qualified name=] is `wasm:js-prototypes`.
+Prototype builtins initialize JavaScript prototype objects and constructors for WebAssembly types. The [=builtin-set/name=] for this set is `js/prototypes`, and the [=builtin-set/qualified name=] is `wasm:js/prototypes`.
 
 <h4 id="builtins-js-prototypes-abstract-ops">Abstract operations</h4>
 

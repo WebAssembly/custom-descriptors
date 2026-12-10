@@ -12,7 +12,7 @@ function addConfigureAll(builder) {
              kWasmExternRef],
     results: []
   });
-  builder.$configureAllFuncIndex = builder.addImport("wasm:js-prototypes",
+  builder.$configureAllFuncIndex = builder.addImport("wasm:js/prototypes",
                                                   "configureAll",
                                                   builder.$configureAllTypeIndex);
 }
@@ -151,7 +151,7 @@ setup(() => {
     ])
     .exportFunc();
 
-  const instance = builder.instantiate({}, { builtins: ["js-prototypes"] });
+  const instance = builder.instantiate({}, { builtins: ["js/prototypes"] });
 
   makeProtosArray = (protos) => {
     const array = instance.exports.makeProtosArray(protos.length);
@@ -190,11 +190,11 @@ test(() => {
   addConfigureAll(builder);
   const buffer = builder.toBuffer();
 
-  assert_true(WebAssembly.validate(buffer, { builtins: ["js-prototypes"] }));
+  assert_true(WebAssembly.validate(buffer, { builtins: ["js/prototypes"] }));
 
   // This should not throw, even though the import is not explicitly provided.
-  const module = new WebAssembly.Module(buffer, { builtins: ["js-prototypes"] });
-  new WebAssembly.Instance(module, { builtins: ["js-prototypes"]});
+  const module = new WebAssembly.Module(buffer, { builtins: ["js/prototypes"] });
+  new WebAssembly.Instance(module, { builtins: ["js/prototypes"]});
 }, "import builtin");
 
 test(() => {
@@ -207,13 +207,13 @@ test(() => {
 
   const buffer = builder.toBuffer();
 
-  assert_false(WebAssembly.validate(buffer, { builtins: ["js-prototypes"] }));
+  assert_false(WebAssembly.validate(buffer, { builtins: ["js/prototypes"] }));
 
   // It should still validate when not using the builtins.
   assert_true(WebAssembly.validate(buffer));
 
   assert_throws_js(WebAssembly.CompileError, () => {
-    new WebAssembly.Module(buffer, { builtins: ["js-prototypes"] });
+    new WebAssembly.Module(buffer, { builtins: ["js/prototypes"] });
   });
 }, "wrong import type");
 

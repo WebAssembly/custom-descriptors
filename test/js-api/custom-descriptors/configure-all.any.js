@@ -1092,3 +1092,375 @@ test(() => {
                  {});
   });
 }, "invalid constructor name");
+
+test(() => {
+  // Configured methods, getters, and setters get the name and length that
+  // CreateConfiguredMethod gives them. The length does not count the
+  // receiver parameter.
+  const data = [
+    1, // one prototype
+    ...wasmSignedLeb(-1), // no parent prototype
+    0, // no constructor
+    4, // four method configs
+    0x00, // method "count"
+    ...stringToBytes("count"),
+    0x00, // method "seven"
+    ...stringToBytes("seven"),
+    0x01, // getter "x"
+    ...stringToBytes("x"),
+    0x02, // setter "x"
+    ...stringToBytes("x"),
+  ];
+
+  const proto = {};
+  const seven = asWasmFunction(() => 7, kSig_i_v);
+  configureAll(makeProtosArray([proto]),
+               makeMethodsArray([getStructCount, seven, getStructCount,
+                                 setStructCount]),
+               makeDataArray(data),
+               null);
+
+  assert_equals(proto.count.name, "count");
+  assert_equals(proto.count.length, 0);
+  // A function without parameters still gets length 0.
+  assert_equals(proto.seven.name, "seven");
+  assert_equals(proto.seven.length, 0);
+
+  const xProp = Object.getOwnPropertyDescriptor(proto, "x");
+  assert_equals(xProp.get.name, "get x");
+  assert_equals(xProp.get.length, 0);
+  assert_equals(xProp.set.name, "set x");
+  assert_equals(xProp.set.length, 1);
+
+  // The receiver is passed as the first parameter, and extra arguments are
+  // ignored as usual.
+  const struct = makeStructWithProto(proto);
+  assert_equals(struct.seven(), 7);
+  assert_equals(struct.seven(1, 2), 7);
+}, "method names and lengths");
+
+test(() => {
+  // A configured method converts its receiver to the type of the first
+  // parameter, so it throws a TypeError for a receiver of the wrong type.
+  const data = [
+    1, // one prototype
+    ...wasmSignedLeb(-1), // no parent prototype
+    0, // no constructor
+    1, // one method config
+    0x00, // method "count"
+    ...stringToBytes("count"),
+  ];
+
+  const proto = {};
+  configureAll(makeProtosArray([proto]),
+               makeMethodsArray([getStructCount]),
+               makeDataArray(data),
+               null);
+
+  for (const receiver of [{}, 42, "foo", proto]) {
+    assert_throws_js(TypeError, () => proto.count.call(receiver));
+  }
+  assert_equals(proto.count.call(makeStructWithProto(proto)), 0);
+}, "method receiver of the wrong type");
+
+test(() => {
+  // A configured constructor gets the length of its function. Static methods
+  // are the exported functions themselves, so they keep their own length.
+  const data = [
+    1, // one prototype
+    ...wasmSignedLeb(-1), // no parent prototype
+    1, // one constructor
+    ...stringToBytes("Pair"),
+    1, // one static method config
+    0x00, // method "make"
+    ...stringToBytes("make"),
+    0, // no non-static methods
+  ];
+
+  const proto = {};
+  const constructors = {};
+  const pair = asWasmFunction((a, b) => a + b, kSig_i_ii);
+  configureAll(makeProtosArray([proto]),
+               makeMethodsArray([pair, pair]),
+               makeDataArray(data),
+               constructors);
+
+  const Pair = constructors.Pair;
+  assert_equals(Pair.name, "Pair");
+  assert_equals(Pair.length, 2);
+  const lengthProp = Object.getOwnPropertyDescriptor(Pair, "length");
+  assert_true(lengthProp.configurable);
+  assert_false(lengthProp.enumerable);
+  assert_false(lengthProp.writable);
+  assert_equals(Pair.make, pair);
+  assert_equals(Pair.make.length, 2);
+}, "constructor name and length");
+
+test(() => {
+  // Without new, a configured constructor returns the result of its
+  // function. With new, it returns that result if it is an object, and
+  // otherwise a new ordinary object whose prototype comes from NewTarget.
+  const data = [
+    3, // three prototypes
+    ...wasmSignedLeb(-1), // no parent prototype
+    1, // one constructor
+    ...stringToBytes("ReturnsNumber"),
+    0, // no static methods
+    0, // no non-static methods
+    ...wasmSignedLeb(-1), // no parent prototype
+    1, // one constructor
+    ...stringToBytes("ReturnsNothing"),
+    0, // no static methods
+    0, // no non-static methods
+    ...wasmSignedLeb(-1), // no parent prototype
+    1, // one constructor
+    ...stringToBytes("ReturnsStruct"),
+    0, // no static methods
+    0, // no non-static methods
+  ];
+
+  const numberProto = {};
+  const nothingProto = {};
+  const structProto = {};
+  const constructors = {};
+  const otherProto = {};
+  configureAll(
+      makeProtosArray([numberProto, nothingProto, structProto]),
+      makeMethodsArray([
+        asWasmFunction(() => 5, kSig_i_v),
+        asWasmFunction(() => {}, kSig_v_v),
+        asWasmFunction(() => makeStructWithProto(otherProto),
+                       makeSig([], [kWasmAnyRef])),
+      ]),
+      makeDataArray(data),
+      constructors);
+
+  const {ReturnsNumber, ReturnsNothing, ReturnsStruct} = constructors;
+
+  assert_equals(ReturnsNumber(), 5);
+  const fromNumber = new ReturnsNumber();
+  assert_equals(typeof fromNumber, "object");
+  assert_equals(Object.getPrototypeOf(fromNumber), numberProto);
+  assert_true(fromNumber instanceof ReturnsNumber);
+
+  assert_equals(ReturnsNothing(), undefined);
+  const fromNothing = new ReturnsNothing();
+  assert_equals(Object.getPrototypeOf(fromNothing), nothingProto);
+
+  // An object result is returned as it is, with its own prototype.
+  const fromStruct = new ReturnsStruct();
+  assert_equals(Object.getPrototypeOf(fromStruct), otherProto);
+  assert_equals(Object.getPrototypeOf(ReturnsStruct()), otherProto);
+}, "constructor results with and without new");
+
+test(() => {
+  // The ordinary object that new creates for a non-object result gets its
+  // prototype from NewTarget, so configured constructors can be subclassed.
+  const data = [
+    1, // one prototype
+    ...wasmSignedLeb(-1), // no parent prototype
+    1, // one constructor
+    ...stringToBytes("Base"),
+    0, // no static methods
+    0, // no non-static methods
+  ];
+
+  const proto = {};
+  const constructors = {};
+  configureAll(makeProtosArray([proto]),
+               makeMethodsArray([asWasmFunction(() => 5, kSig_i_v)]),
+               makeDataArray(data),
+               constructors);
+
+  const Base = constructors.Base;
+  class Derived extends Base {}
+  const derived = new Derived();
+  assert_equals(Object.getPrototypeOf(derived), Derived.prototype);
+  assert_true(derived instanceof Base);
+
+  function Other() {}
+  const other = Reflect.construct(Base, [], Other);
+  assert_equals(Object.getPrototypeOf(other), Other.prototype);
+
+  // A NewTarget whose prototype property is not an object falls back to
+  // %Object.prototype% of its realm.
+  function NoPrototype() {}
+  NoPrototype.prototype = 1;
+  const fallback = Reflect.construct(Base, [], NoPrototype);
+  assert_equals(Object.getPrototypeOf(fallback), Object.prototype);
+}, "subclassing a configured constructor");
+
+test(() => {
+  // Each prototype must be an object or null.
+  const data = [
+    1, // one prototype
+    ...wasmSignedLeb(-1), // no parent prototype
+    0, // no constructor
+    0, // no methods
+  ];
+
+  for (const disallowed of [undefined, 10, "foo", Symbol("foo"), 10n]) {
+    assert_throws_js(TypeError, () => {
+      configureAll(makeProtosArray([disallowed]),
+                   makeMethodsArray([]),
+                   makeDataArray(data),
+                   null);
+    });
+  }
+
+  // A null prototype with nothing to configure is allowed.
+  configureAll(makeProtosArray([null]),
+               makeMethodsArray([]),
+               makeDataArray(data),
+               null);
+}, "invalid prototypes");
+
+test(() => {
+  // A null prototype cannot get a parent, a constructor, or methods.
+  const cases = [
+    {
+      protos: [{}, null],
+      methods: [],
+      data: [
+        2, // two prototypes
+        ...wasmSignedLeb(-1), // no parent prototype
+        0, 0, // no constructor or methods
+        0, // parent prototype index 0
+        0, 0, // no constructor or methods
+      ],
+    },
+    {
+      protos: [null],
+      methods: [makeStructWithProto],
+      data: [
+        1, // one prototype
+        ...wasmSignedLeb(-1), // no parent prototype
+        1, // one constructor
+        ...stringToBytes("Foo"),
+        0, // no static methods
+        0, // no non-static methods
+      ],
+    },
+    {
+      protos: [null],
+      methods: [getStructCount],
+      data: [
+        1, // one prototype
+        ...wasmSignedLeb(-1), // no parent prototype
+        0, // no constructor
+        1, // one method config
+        0x00, // method "count"
+        ...stringToBytes("count"),
+      ],
+    },
+  ];
+
+  for (const {protos, methods, data} of cases) {
+    assert_throws_js(TypeError, () => {
+      configureAll(makeProtosArray(protos),
+                   makeMethodsArray(methods),
+                   makeDataArray(data),
+                   {});
+    });
+  }
+}, "null prototype with configuration");
+
+test(() => {
+  // A parent prototype index below -1 traps.
+  const data = [
+    2, // two prototypes
+    ...wasmSignedLeb(-1), // no parent prototype
+    0, 0, // no constructor or methods
+    ...wasmSignedLeb(-2), // invalid parent prototype index
+    0, 0, // no constructor or methods
+  ];
+
+  assert_throws_js(WebAssembly.RuntimeError, () => {
+    configureAll(makeProtosArray([{}, {}]),
+                 makeMethodsArray([]),
+                 makeDataArray(data),
+                 null);
+  });
+}, "negative parent prototype index");
+
+test(() => {
+  // Trap if the data describes more prototypes than the array holds.
+  const data = [
+    2, // two prototypes
+    ...wasmSignedLeb(-1), // no parent prototype
+    0, 0, // no constructor or methods
+    ...wasmSignedLeb(-1), // no parent prototype
+    0, 0, // no constructor or methods
+  ];
+
+  const proto = {};
+  assert_throws_js(WebAssembly.RuntimeError, () => {
+    configureAll(makeProtosArray([proto]),
+                 makeMethodsArray([]),
+                 makeDataArray(data),
+                 null);
+  });
+}, "missing prototypes");
+
+test(() => {
+  // Setting the parent prototype throws a TypeError when [[SetPrototypeOf]]
+  // returns false, and propagates an exception that it throws.
+  const data = [
+    2, // two prototypes
+    ...wasmSignedLeb(-1), // no parent prototype
+    0, 0, // no constructor or methods
+    0, // parent prototype index 0
+    0, 0, // no constructor or methods
+  ];
+
+  const nonextensible = Object.preventExtensions({});
+  const refusing = new Proxy({}, { setPrototypeOf() { return false; } });
+  const self = {};
+  for (const [parent, proto] of [[{}, nonextensible], [{}, refusing],
+                                 [self, self]]) {
+    assert_throws_js(TypeError, () => {
+      configureAll(makeProtosArray([parent, proto]),
+                   makeMethodsArray([]),
+                   makeDataArray(data),
+                   null);
+    });
+  }
+
+  // Setting the prototype that a non-extensible object already has is fine.
+  const parent = {};
+  const child = Object.preventExtensions(Object.create(parent));
+  configureAll(makeProtosArray([parent, child]),
+               makeMethodsArray([]),
+               makeDataArray(data),
+               null);
+
+  const error = new Error("setPrototypeOf");
+  const throwing = new Proxy({}, { setPrototypeOf() { throw error; } });
+  assert_throws_exactly(error, () => {
+    configureAll(makeProtosArray([{}, throwing]),
+                 makeMethodsArray([]),
+                 makeDataArray(data),
+                 null);
+  });
+}, "failing to set the parent prototype");
+
+test(() => {
+  // The constructor function and name are read before the constructors
+  // object is checked, so a missing function traps even when the
+  // constructors object is not an object.
+  const data = [
+    1, // one prototype
+    ...wasmSignedLeb(-1), // no parent prototype
+    1, // one constructor
+    ...stringToBytes("Foo"),
+    0, // no static methods
+    0, // no non-static methods
+  ];
+
+  assert_throws_js(WebAssembly.RuntimeError, () => {
+    configureAll(makeProtosArray([{}]),
+                 makeMethodsArray([]),
+                 makeDataArray(data),
+                 null);
+  });
+}, "constructor function read before the constructors object check");
